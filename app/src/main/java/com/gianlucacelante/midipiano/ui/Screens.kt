@@ -51,6 +51,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import kotlin.math.roundToInt
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -115,6 +117,10 @@ fun PracticeScreen(
     press: com.gianlucacelante.midipiano.PressInfo? = null,
     onSettings: (Settings) -> Unit,
     onLoop: (Int?, Int?) -> Unit,
+    onPracticeJump: (String) -> Unit = {},
+    onSaveBookmark: () -> Unit = {}, onOpenBookmark: (Int) -> Unit = {}, onDeleteBookmark: (Int) -> Unit = {},
+    onPracticeAround: (Double, Int, Int) -> Unit = { _, _, _ -> }, onLoopEdge: (Boolean, Double) -> Unit = { _, _ -> },
+    jumpNear: (Double) -> com.gianlucacelante.midipiano.practice.Jump? = { null },
     onSeekBar: (Int) -> Unit,
     onRestart: () -> Unit,
     onExerciseNext: () -> Unit,
@@ -154,6 +160,8 @@ fun PracticeScreen(
     // la prima volta che si apre il player parte la guida; poi solo da «Scopri come suonare»
     var dialog by remember { mutableStateOf<String?>(if (!snapshot.settings.playerGuideSeen && snapshot.exercise == null) "howto" else null) } // "loop", "parts", "settings"
     val showFalling = snapshot.settings.fallingNotes
+    var trainerOpen by remember { mutableStateOf(false) } // pannello «Allenamento» accanto allo spartito
+    var sheetMenu by remember { mutableStateOf<SheetPoint?>(null) } // menù contestuale (tocco prolungato sullo spartito)
     val tempo = snapshot.mode == StudyMode.TEMPO
     val clocked = snapshot.mode != StudyMode.WAIT || snapshot.isPlaying // in "aspetta" l'orologio corre solo dopo il play
 
@@ -238,7 +246,7 @@ fun PracticeScreen(
             settings = snapshot.settings, loopActive = snapshot.loopBars != null, currentBar = snapshot.currentBar, barCount = snapshot.barCount,
             beatInBar = snapshot.beatInBar, beatsInBar = snapshot.beatsInBar, press = press,
             onHand = onHand, onPlayPause = onPlayPause, onSpeed = onSpeed, onSettings = onSettings, onLoop = onLoop,
-            onOpenMode = { dialog = "mode" },
+            onOpenMode = { dialog = "mode" }, onOpenTrainer = { trainerOpen = !trainerOpen }, trainerOpen = trainerOpen,
             onSkipListen = { listenOffered = false; onSkipListen() },
         )
 
@@ -248,7 +256,9 @@ fun PracticeScreen(
             FallingNotesView(snapshot, Modifier.fillMaxWidth().height(110.dp).padding(horizontal = 8.dp))
         }
 
-        Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFFF8F9FB))) {
+        // lo spartito e, quando serve, il pannello «Allenamento» accanto: le note restano sempre in vista
+        Row(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxHeight().background(Color(0xFFF8F9FB))) {
             val sheetModifier = Modifier.fillMaxSize()
             SheetMusicView(
                 sheet = snapshot.sheet, timeProvider = sheetTime, noteState = snapshot.noteState, hand = snapshot.hand,
@@ -281,7 +291,19 @@ fun PracticeScreen(
                     }
                 },
                 onLoopEdit = { a, b -> onLoop(a, b) },
+                onContextMenu = { x, y, t -> if (snapshot.exercise == null) sheetMenu = SheetPoint(x, y, snapToNote(snapshot, t)) },
+                markTimeSec = sheetMenu?.timeSec,
             )
+            sheetMenu?.let { pt ->
+                SheetContextMenu(
+                    point = pt, snapshot = snapshot, jump = jumpNear(pt.timeSec),
+                    actions = SheetMenuActions(
+                        onLoop = onLoop, onAround = onPracticeAround, onEdge = onLoopEdge, onJump = onPracticeJump, onSpeed = onSpeed,
+                        onHand = onHand, onSaveBookmark = onSaveBookmark, onOpenTrainer = { trainerOpen = true },
+                    ),
+                    onDismiss = { sheetMenu = null },
+                )
+            }
             activeTiming?.let { fb ->
                 val tone = if (fb.kind == com.gianlucacelante.midipiano.practice.TimingKind.LATE || fb.kind == com.gianlucacelante.midipiano.practice.TimingKind.TOO_SHORT) Color(0xFFF2A33A) else Color(0xFFE5484D)
                 // segnalino piccolo e discreto: poche parole, il dettaglio sta nei colori delle pause
@@ -306,6 +328,14 @@ fun PracticeScreen(
                     )
                 }
             }
+        }
+        if (trainerOpen && snapshot.exercise == null) {
+            TrainerPanel(
+                snapshot = snapshot, onLoop = onLoop, onSpeed = onSpeed, onJump = onPracticeJump, onSettings = onSettings,
+                onSaveBookmark = onSaveBookmark, onOpenBookmark = onOpenBookmark, onDeleteBookmark = onDeleteBookmark,
+                onClose = { trainerOpen = false }, modifier = Modifier.width(400.dp),
+            )
+        }
         }
 
         // Legenda dei colori delle note: in una riga a parte sotto lo spartito, così non copre mai le note (vale solo a tempo, dove si giudica ogni nota)
@@ -367,7 +397,7 @@ fun PracticeScreen(
             snapshot.settings, onChange = onSettings, onDismiss = { dialog = null },
             player = if (snapshot.exercise == null) PlayerControls(
                 snapshot.mode, snapshot.speed, onMode, onSpeed, onParts = { dialog = "parts" }, onRestart = { dialog = null; onRestart() },
-                stats = "Battuta ${snapshot.currentBar}/${snapshot.barCount} · Colpite ${snapshot.hits} · Errori ${snapshot.mistakes}",
+                stats = "Battuta ${snapshot.currentBar}/${snapshot.barCount} · Colpite ${snapshot.hits} · Errori ${snapshot.mistakes}${snapshot.handMistakes?.let { (if (snapshot.settings.splitTwin) " (metà bassa ${it.first} · metà alta ${it.second})" else " (sinistra ${it.first} · destra ${it.second})") } ?: ""}",
                 transpose = snapshot.transpose, canTranspose = snapshot.canTranspose, onTranspose = onTranspose,
             ) else null,
         )
@@ -381,8 +411,12 @@ private fun PlayerControlStrip(
     settings: com.gianlucacelante.midipiano.Settings, loopActive: Boolean, currentBar: Int, barCount: Int,
     beatInBar: Int?, beatsInBar: Int, press: com.gianlucacelante.midipiano.PressInfo?,
     onHand: (Hand) -> Unit, onPlayPause: () -> Unit, onSpeed: (Double) -> Unit, onSettings: (com.gianlucacelante.midipiano.Settings) -> Unit,
-    onLoop: (Int?, Int?) -> Unit, onOpenMode: () -> Unit, onSkipListen: () -> Unit = {},
+    onLoop: (Int?, Int?) -> Unit, onOpenMode: () -> Unit, onOpenTrainer: () -> Unit = {}, trainerOpen: Boolean = false, onSkipListen: () -> Unit = {},
 ) {
+    // sui tablet stretti le pillole a sinistra si fanno più piccole, per non toccare i comandi centrali
+    val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 1100
+    val pillFont = if (compact) 14.sp else 16.sp
+    val pillPadH = if (compact) 10.dp else 16.dp
     Box(Modifier.fillMaxWidth().background(Color(0xFFF8F9FB)).height(84.dp), contentAlignment = Alignment.Center) {
         Row(horizontalArrangement = Arrangement.spacedBy(40.dp), verticalAlignment = Alignment.CenterVertically) {
             val canPickHand = !hasExercise
@@ -406,7 +440,7 @@ private fun PlayerControlStrip(
             Text(
                 com.gianlucacelante.midipiano.practice.Dynamics.label(press.velocity) + (exp?.let { "  →  " + com.gianlucacelante.midipiano.practice.Dynamics.label(it) } ?: ""),
                 color = tone, fontWeight = FontWeight.Bold, fontSize = 20.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 160.dp).clip(RoundedCornerShape(50)).background(Color.White).border(2.dp, tone, RoundedCornerShape(50)).padding(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 224.dp).clip(RoundedCornerShape(50)).background(Color.White).border(2.dp, tone, RoundedCornerShape(50)).padding(horizontal = 16.dp, vertical = 10.dp),
             )
         }
         // Battito visivo: un puntino per movimento della battuta, quello corrente si accende (il primo più grande)
@@ -427,22 +461,38 @@ private fun PlayerControlStrip(
             Text("In ascolto, a tempo giusto…", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Text("Salta", color = Color(0xFFC4CEDA), fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onSkipListen() }.padding(horizontal = 8.dp, vertical = 4.dp))
         }
-        if (!hasExercise && !listeningFirst) Row(Modifier.align(Alignment.CenterStart).padding(start = 28.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!hasExercise && !listeningFirst) Row(Modifier.align(Alignment.CenterStart).padding(start = if (compact) 16.dp else 28.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
             Text(
-                ModeLabels.pill(mode, hand) + "  ▾", color = Color(0xFF1B1B1B), fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                ModeLabels.pill(mode, hand) + "  ▾", color = Color(0xFF1B1B1B), fontWeight = FontWeight.Bold, fontSize = pillFont,
                 modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White).border(2.dp, Color(0xFFF07F00), RoundedCornerShape(50))
-                    .clickable { onOpenMode() }.padding(horizontal = 16.dp, vertical = 12.dp),
+                    .clickable { onOpenMode() }.padding(horizontal = pillPadH, vertical = 12.dp),
             )
-            if (mode != StudyMode.WAIT) {
-                val pct = (speed * 100).toInt()
+            Text(
+                (if (compact) "Allena" else "Allenamento") + if (loopActive) " ●" else "", color = Color(0xFF1B1B1B), fontWeight = FontWeight.Bold, fontSize = pillFont,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(if (trainerOpen) Color(0xFFFFE9CC) else Color.White)
+                    .border(2.dp, if (loopActive || trainerOpen) Color(0xFFF07F00) else Color(0xFFD0D0D0), RoundedCornerShape(50))
+                    .clickable { onOpenTrainer() }.padding(horizontal = pillPadH, vertical = 12.dp),
+            )
+            if (mode != StudyMode.WAIT || kotlin.math.abs(speed - 1.0) > 0.004) { // in «Impara» la velocità si vede solo quando non è quella del brano
+                val pct = (speed * 100).roundToInt()
                 Text(
-                    "$pct%", color = if (speed < 1.0) Color(0xFFF07F00) else Color(0xFF6A6A6A), fontWeight = FontWeight.Bold, fontSize = 17.sp,
+                    "$pct%", color = if (speed < 1.0) Color(0xFFF07F00) else Color(0xFF6A6A6A), fontWeight = FontWeight.Bold, fontSize = pillFont,
                     modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White)
                         .border(2.dp, if (speed < 1.0) Color(0xFFF07F00) else Color(0xFFD0D0D0), RoundedCornerShape(50))
                         .clickable { onSpeed(when { speed < 0.3 -> 0.5; speed < 0.6 -> 0.75; speed < 0.9 -> 1.0; else -> 0.25 }) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = pillPadH, vertical = 12.dp),
                 )
             }
+        }
+        // Tastiera divisa (due persone, una metà a testa): si accende senza passare dalle impostazioni
+        run {
+            val on = settings.splitKeyboard
+            Box(
+                Modifier.align(Alignment.CenterEnd).padding(end = if (!hasExercise) 152.dp else 90.dp).size(50.dp).clip(CircleShape)
+                    .background(if (on) Color(0xFFF07F00) else Color.White).border(2.dp, if (on) Color(0xFFF07F00) else Color(0xFFD0D0D0), CircleShape)
+                    .clickable { onSettings(settings.copy(splitKeyboard = !on)) },
+                contentAlignment = Alignment.Center,
+            ) { SplitGlyph(if (on) Color.White else Color(0xFFF07F00)) }
         }
         // Metronomo: tic a ogni movimento mentre l'orologio corre (in "Impara" quando il brano scorre)
         run {
@@ -547,6 +597,18 @@ private fun HandCircle(hand: Hand, active: Boolean, enabled: Boolean, onClick: (
             .border(1.5.dp, if (active) handColor else Color(0xFFB8BCC4), CircleShape).clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
     ) { HandIconFor(hand, if (active) handColor else handColor.copy(alpha = 0.55f)) }
+}
+
+/** Tastiera con una linea al centro: la divisione in due metà. */
+@Composable
+private fun SplitGlyph(color: Color) {
+    androidx.compose.foundation.Canvas(Modifier.size(26.dp)) {
+        val w = size.width
+        val h = size.height
+        drawRoundRect(color, Offset(w * 0.05f, h * 0.25f), androidx.compose.ui.geometry.Size(w * 0.9f, h * 0.5f), androidx.compose.ui.geometry.CornerRadius(w * 0.08f), style = androidx.compose.ui.graphics.drawscope.Stroke(width = w * 0.08f))
+        drawLine(color, Offset(w * 0.5f, h * 0.1f), Offset(w * 0.5f, h * 0.9f), strokeWidth = w * 0.1f)
+        for (x in listOf(0.275f, 0.725f)) drawLine(color, Offset(w * x, h * 0.45f), Offset(w * x, h * 0.75f), strokeWidth = w * 0.05f)
+    }
 }
 
 @Composable
@@ -739,4 +801,10 @@ private fun SongReportDialog(
             }
         }
     }
+}
+
+/** L'istante della nota (della mano studiata) più vicina a [timeSec]: il menù contestuale si riferisce a quella nota. */
+private fun snapToNote(snapshot: PracticeSnapshot, timeSec: Double): Double {
+    val clef = when (snapshot.hand) { Hand.LEFT -> com.gianlucacelante.midipiano.notation.Clef.BASS; Hand.RIGHT -> com.gianlucacelante.midipiano.notation.Clef.TREBLE; Hand.BOTH -> null }
+    return snapshot.sheet.chords.filter { clef == null || it.clef == clef }.minByOrNull { kotlin.math.abs(it.startSec - timeSec) }?.startSec ?: timeSec
 }

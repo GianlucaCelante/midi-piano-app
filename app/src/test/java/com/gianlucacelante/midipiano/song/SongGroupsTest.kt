@@ -42,6 +42,23 @@ class SongGroupsTest {
         assertEquals(4, g.size) // un brano incluso non si fonde; «another» da solo non è abbastanza per fondere
     }
 
+    @Test fun bundledCopyrightedSongsJoinTheImportedOnesAndMergeWithTheirCopies() {
+        val bundled = SongEntry("pop-x", "Imagine (piano)", "John Lennon", "pop-x.mid", "o", SongEntry.COPYRIGHTED_LICENSE, false, null)
+        val copy = SongEntry("user-pop-x", "Imagine (piano)", "John Lennon", "user:user-pop-x.mid", "File importato", "Personale", false, null)
+        val easy = SongEntry("user-imagine-easy", "Imagine easy piano", "John Lennon", "user:imagine-easy.mxl", "File importato", "Personale", false, null)
+        assertTrue(bundled.isPersonal && copy.isPersonal)
+        val g = SongGroups.build(listOf(bundled, copy, easy), sameContent = { a, b -> setOf(a, b) == setOf("pop-x", "user-pop-x") })
+        assertEquals(1, g.size)
+        assertEquals("Imagine", g[0].rep.title)
+        assertEquals(listOf("Facile", "Originale"), g[0].variants.map { it.label })
+        assertEquals("pop-x", g[0].variants[1].entry.id)
+    }
+
+    @Test fun pianoSuffixIsDroppedFromSingleSongTitles() {
+        val e = SongEntry("user-ben", "Ben (piano)", "Michael Jackson", "user:ben.mid", "File importato", "Personale", false, null)
+        assertEquals("Ben", SongGroups.build(listOf(e))[0].rep.title)
+    }
+
     @Test fun sameContentInTwoFormatsKeepsTheMusicXml() {
         val mid = user("another love", "mid")
         val mxl = user("tom odell another love", "mxl")

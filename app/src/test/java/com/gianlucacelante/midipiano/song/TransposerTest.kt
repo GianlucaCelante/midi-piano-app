@@ -40,6 +40,14 @@ class TransposerTest {
     }
 
     @Test
+    fun aChordChartStaysAChordChartWhenTransposed() {
+        val t = Transposer.transpose(song(0, 48, 52, 55).copy(chordChart = true), -2)
+        assertTrue(t.chordChart)
+        assertEquals(listOf(46, 50, 53), t.notes.map { it.key })
+        assertEquals("Gm7/F", t.chordSymbols[0].text)
+    }
+
+    @Test
     fun zeroSemitonesReturnsTheSameSongAndOutOfRangeNotesAreDropped() {
         val s = song(0, 60)
         assertTrue(Transposer.transpose(s, 0) === s)

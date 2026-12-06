@@ -48,6 +48,7 @@ object MusicXmlParser {
         val staves: Int,
         val tempos: List<Pair<Double, Double>>,
         val measureStartsQ: List<Double>, // inizio di ogni battuta, in quarti
+        val measureNumbers: List<Int?> = emptyList(), // numero scritto in ogni battuta (attributo number)
         val fifths: Int,
         val timeNumerator: Int,
         val timeDenominator: Int,
@@ -113,7 +114,15 @@ object MusicXmlParser {
             chordSymbols = first.harmonies.map { (q, text) -> ChordSymbol(tempoMap.toSeconds(q), text) },
             timeChanges = first.timeChangesQ.map { (q, n, d) -> TimeChange(tempoMap.toSeconds(q), n, d) },
             keyChanges = first.keyChangesQ.map { (q, f) -> KeyChange(tempoMap.toSeconds(q), f) },
+            printedBars = printedBarsOf(first.measureNumbers),
         )
+    }
+
+    /** I numeri stampati si tengono solo se sono tutti noti, partono da 1 (niente attacco in levare) e differiscono dalla sequenza. */
+    internal fun printedBarsOf(numbers: List<Int?>): List<Int> {
+        if (numbers.isEmpty() || numbers.any { it == null } || numbers.first() != 1) return emptyList()
+        val all = numbers.map { it!! }
+        return if (all.withIndex().all { (i, n) -> n == i + 1 }) emptyList() else all
     }
 
     private fun readPart(part: Element): PartResult {
@@ -124,6 +133,7 @@ object MusicXmlParser {
         var staves = 1
         var measureStart = 0.0
         val measureStarts = ArrayList<Double>()
+        val measureNumbers = ArrayList<Int?>()
         val harmonies = ArrayList<Pair<Double, String>>()
         var fifths = 0
         var fifthsSet = false
@@ -135,6 +145,7 @@ object MusicXmlParser {
 
         for (measure in part.children("measure")) {
             measureStarts.add(measureStart)
+            measureNumbers.add(measure.getAttribute("number")?.trim()?.toIntOrNull())
             var cursor = 0.0
             var maxCursor = 0.0
             var lastStart = 0.0
@@ -198,7 +209,7 @@ object MusicXmlParser {
             }
             measureStart += maxCursor
         }
-        return PartResult(notes, staves, tempos, measureStarts, fifths, timeNum, timeDen, harmonies, timeChanges, keyChanges)
+        return PartResult(notes, staves, tempos, measureStarts, measureNumbers, fifths, timeNum, timeDen, harmonies, timeChanges, keyChanges)
     }
 
     /** Sillaba della prima strofa, con "-" se la parola continua nella nota seguente. */

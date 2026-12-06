@@ -146,6 +146,14 @@ fun SettingsDialog(settings: Settings, onChange: (Settings) -> Unit, onDismiss: 
                 }
                 SwitchRow("Suono del piano", settings.sound) { onChange(settings.copy(sound = it)) }
                 SwitchRow("Suoni anche dalla tastiera MIDI", settings.midiSounds) { onChange(settings.copy(midiSounds = it)) }
+                SwitchRow("Tastiera divisa (due persone, una metà a testa)", settings.splitKeyboard) { onChange(settings.copy(splitKeyboard = it)) }
+                if (settings.splitKeyboard) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("Punto di divisione: ${com.gianlucacelante.midipiano.notation.NoteNames.italian(settings.splitNote) + (settings.splitNote / 12 - 1)}", modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = { onChange(settings.copy(splitNote = settings.splitNote - 1)) }, enabled = settings.splitNote > 36) { Text("−") }
+                    OutlinedButton(onClick = { onChange(settings.copy(splitNote = settings.splitNote + 1)) }, enabled = settings.splitNote < 84) { Text("+") }
+                }
+                if (settings.splitKeyboard) SwitchRow("Stesse note: suonate tutti e due lo stesso brano, ognuno nella sua metà (spento: metà bassa = sinistra, alta = destra)", settings.splitTwin) { onChange(settings.copy(splitTwin = it)) }
+                if (settings.splitKeyboard && !settings.splitTwin) SwitchRow("Allinea le ottave: ogni metà suona nel registro della sua mano nel brano", settings.splitAlign) { onChange(settings.copy(splitAlign = it)) }
                 SwitchRow("Accompagnamento: l'app suona l'altra mano (A tempo)", settings.backing) { onChange(settings.copy(backing = it)) }
                 SwitchRow("Puntini dei movimenti (battito visivo)", settings.visualBeat) { onChange(settings.copy(visualBeat = it)) }
                 SwitchRow("Metronomo", settings.metronome) { onChange(settings.copy(metronome = it)) }
@@ -181,6 +189,7 @@ val PLAYER_GUIDE: List<Pair<String, String>> = listOf(
     "Aspetta o a tempo" to "In Aspetta lo spartito si ferma finché non premi i tasti giusti: ideale per cominciare. Dal menu dell'ingranaggio passi ad A tempo, dove scorre da solo e conta la precisione.",
     "Una mano alla volta" to "I due cerchi ai lati del tasto play scelgono la mano: viola per la sinistra, arancio per la destra. Impara una mano per volta, poi suona con entrambe.",
     "Rallenta e ripeti" to "Il tasto con la percentuale (25-50-75-100%) rallenta il brano. Il tasto con le frecce ripete due battute: tocca di nuovo per toglierlo. Con «Allenamento progressivo» nelle impostazioni la velocità sale da sola quando il giro è pulito.",
+    "Allenamento sullo spartito" to "Tieni premuto sullo spartito: si apre un menù per ripetere quella battuta, poche note intorno o il salto difficile che passa lì, spostare inizio e fine del passaggio, cambiare velocità e mano. Il pulsante «Allenamento» apre un pannello con i salti più duri del brano e i passaggi che hai salvato. Niente è obbligatorio: scegli tu cosa ripetere e a che velocità.",
     "Come è andata" to "A fine brano vedi una cella per battuta: verde pulita, arancio qualche errore, rossa da rifare. «Ripassa» mette in loop le due battute peggiori; toccando una cella ripeti quella sola.",
     "Tonalità e pedale" to "Dalle impostazioni puoi trasportare il brano di qualche semitono per portarlo in una tonalità comoda. Se la tua tastiera ha il pedale di risonanza, l'app lo segue.",
 )

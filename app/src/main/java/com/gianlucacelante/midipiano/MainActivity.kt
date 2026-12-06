@@ -290,7 +290,7 @@ private fun PracticeHost(
     PracticeScreen(
         snapshot = current, pressed = pressed, wrongKeys = wrongKeys, clockTime = clockTime,
         onBack = vm::onPracticeBack, onHand = vm::setHand, onMode = vm::setMode, onPlayPause = vm::togglePlay,
-        onSpeed = vm::setSpeed, onTranspose = vm::setTranspose, onReview = vm::reviewBars, onReviewExercise = vm::reviewExerciseBars, onListenFirst = vm::listenFirst, onSkipListen = vm::skipListenFirst, press = press, hasTake = vm.hasTake(), replaying = preview.playing, onReplay = vm::toggleTakeReplay, onSettings = applySettings, onLoop = vm::setLoop, onSeekBar = vm::seekToBar,
+        onSpeed = vm::setSpeed, onTranspose = vm::setTranspose, onReview = vm::reviewBars, onReviewExercise = vm::reviewExerciseBars, onListenFirst = vm::listenFirst, onSkipListen = vm::skipListenFirst, press = press, hasTake = vm.hasTake(), replaying = preview.playing, onReplay = vm::toggleTakeReplay, onSettings = applySettings, onLoop = vm::setLoop, onPracticeJump = vm::practiceJump, onSaveBookmark = vm::saveBookmark, onPracticeAround = vm::practiceAround, onLoopEdge = vm::setLoopEdge, jumpNear = vm::jumpNear, onOpenBookmark = vm::practiceBookmark, onDeleteBookmark = vm::deleteBookmark, onSeekBar = vm::seekToBar,
         onRestart = vm::restart, onSeek = vm::seek, onFrame = vm::onFrame,
         onExerciseNext = {
             val next = current.exercise?.let { if (it.routinePos != null) it.routineNext else Courses.nextExercise(courses, it.slideId) }

@@ -67,7 +67,15 @@ data class Song(
     val keyChanges: List<KeyChange> = emptyList(),
     /** Battute (inizio, fine in secondi) che una versione semplificata ha cambiato rispetto all'originale. */
     val simplifiedSpans: List<ClosedFloatingPointRange<Double>> = emptyList(),
+    /**
+     * Numeri di battuta dello spartito stampato, quando differiscono dalla sequenza (ritornelli e volte srotolati):
+     * l'elemento i è il numero stampato della battuta i+1. Vuoto = la sequenza coincide con lo spartito.
+     */
+    val printedBars: List<Int> = emptyList(),
 ) {
+    /** Come si chiama la battuta [bar] per chi legge: «51» o, con ritornelli srotolati, «51 (stampata 43)». */
+    fun barLabel(bar: Int): String = barLabelOf(bar, printedBars)
+
     /** Metro (numeratore, denominatore) in vigore all'istante [sec]. */
     fun timeSignatureAt(sec: Double): Pair<Int, Int> {
         var r = timeNumerator to timeDenominator
@@ -231,4 +239,10 @@ data class Song(
 /** Gruppo di note da suonare "insieme" (un accordo, o una singola nota). */
 data class Step(val startSec: Double, val notes: List<SongNote>) {
     val keys: Set<Int> get() = notes.map { it.key }.toSet()
+}
+
+/** Etichetta di una battuta: la sequenza e, se diversa, il numero stampato fra parentesi. */
+fun barLabelOf(bar: Int, printedBars: List<Int>): String {
+    val printed = printedBars.getOrNull(bar - 1)
+    return if (printed == null || printed == bar) bar.toString() else "$bar ($printed)"
 }

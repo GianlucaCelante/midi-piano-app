@@ -28,6 +28,22 @@ data class Settings(
     /** Routine quotidiana scelta (id del file in assets/routines) e quanti esercizi farne ogni giorno (0 = tutti). */
     val routineId: String = "routine-base",
     val routineSize: Int = 0,
+    /** Tastiera divisa: metà bassa = mano sinistra, metà alta = destra. */
+    val splitKeyboard: Boolean = false,
+    /** Primo tasto della metà alta (60 = Do centrale). */
+    val splitNote: Int = 60,
+    /** Con la tastiera divisa, sposta ogni metà di ottave nel registro della sua mano nel brano (altrimenti suonano le note vere). */
+    val splitAlign: Boolean = false,
+    /** Tastiera divisa «stesse note»: due persone suonano lo stesso brano, ognuna nella sua metà (altrimenti: una mano a testa). */
+    val splitTwin: Boolean = true,
+    /** Allenamento: i salti si cercano da questa distanza (semitoni) in su. */
+    val trainerJumpMin: Int = 7,
+    /** Allenamento: passi di margine prima del salto da ripetere (0 = solo le due note). */
+    val trainerMargin: Int = 1,
+    /** Allenamento: salita di velocità automatica sul loop (spenta di default, mai obbligatoria). */
+    val trainerAutoSpeed: Boolean = false,
+    val trainerAutoSpeedLaps: Int = 2,
+    val trainerAutoSpeedStep: Int = 5,
 )
 
 class AppSettings(context: Context) {
@@ -60,12 +76,23 @@ class AppSettings(context: Context) {
         reminderHour = prefs.getInt("reminderHour", -1),
         routineId = prefs.getString("routineId", "routine-base") ?: "routine-base",
         routineSize = prefs.getInt("routineSize", 0),
+        splitKeyboard = prefs.getBoolean("splitKeyboard", false),
+        splitNote = prefs.getInt("splitNote", 60),
+        splitAlign = prefs.getBoolean("splitAlign", false),
+        splitTwin = prefs.getBoolean("splitTwin", true),
+        trainerJumpMin = prefs.getInt("trainerJumpMin", 7),
+        trainerMargin = prefs.getInt("trainerMargin", 1),
+        trainerAutoSpeed = prefs.getBoolean("trainerAutoSpeed", false),
+        trainerAutoSpeedLaps = prefs.getInt("trainerAutoSpeedLaps", 2),
+        trainerAutoSpeedStep = prefs.getInt("trainerAutoSpeedStep", 5),
     )
 
     fun save(s: Settings) {
         prefs.edit()
             .putBoolean("sound", s.sound).putBoolean("metronome", s.metronome).putBoolean("countIn", s.countIn)
-            .putBoolean("midiSounds", s.midiSounds).putBoolean("noteNames", s.noteNames).putBoolean("backing", s.backing).putBoolean("visualBeat", s.visualBeat).putInt("dailyGoal", s.dailyGoalMinutes).putBoolean("speedTrainer", s.speedTrainer).putBoolean("fallingNotes", s.fallingNotes).putBoolean("onboarded", s.onboarded).putBoolean("playerGuideSeen", s.playerGuideSeen).putBoolean("mic", s.mic).putBoolean("fingers", s.fingers).putInt("reminderHour", s.reminderHour).putString("routineId", s.routineId).putInt("routineSize", s.routineSize)
+            .putBoolean("midiSounds", s.midiSounds).putBoolean("noteNames", s.noteNames).putBoolean("backing", s.backing).putBoolean("visualBeat", s.visualBeat).putInt("dailyGoal", s.dailyGoalMinutes).putBoolean("speedTrainer", s.speedTrainer).putBoolean("fallingNotes", s.fallingNotes).putBoolean("onboarded", s.onboarded).putBoolean("playerGuideSeen", s.playerGuideSeen).putBoolean("mic", s.mic).putBoolean("fingers", s.fingers).putInt("reminderHour", s.reminderHour).putString("routineId", s.routineId).putInt("routineSize", s.routineSize).putBoolean("splitKeyboard", s.splitKeyboard).putInt("splitNote", s.splitNote).putBoolean("splitAlign", s.splitAlign).putBoolean("splitTwin", s.splitTwin)
+            .putInt("trainerJumpMin", s.trainerJumpMin).putInt("trainerMargin", s.trainerMargin).putBoolean("trainerAutoSpeed", s.trainerAutoSpeed)
+            .putInt("trainerAutoSpeedLaps", s.trainerAutoSpeedLaps).putInt("trainerAutoSpeedStep", s.trainerAutoSpeedStep)
             .apply()
     }
 }

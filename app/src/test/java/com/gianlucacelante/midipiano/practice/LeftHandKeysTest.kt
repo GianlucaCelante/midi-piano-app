@@ -40,8 +40,8 @@ class LeftHandKeysTest {
     fun upcomingNotesIncludeTheLeftHandOfTheNextSteps() {
         val s = PracticeSession(song, Hand.BOTH)
         val up = s.upcomingNotes()
-        assertEquals(setOf(74, 43), up.map { it.key }.toSet()) // passi a 1 s (destra) e 2 s (sinistra)
-        assertEquals(Hand.LEFT, up.first { it.key == 43 }.hand)
+        assertEquals(setOf(74), up.map { it.key }.toSet()) // solo il passo dopo (1 s, destra)
+        assertEquals(Hand.RIGHT, up.first { it.key == 74 }.hand)
     }
 
     @Test

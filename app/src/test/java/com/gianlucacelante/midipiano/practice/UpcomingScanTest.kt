@@ -37,8 +37,8 @@ class UpcomingScanTest {
     private fun upcomingRef(s: PracticeSession, song: Song, t: Double, now: Set<Int>): List<SongNote> {
         val list = song.notes.filter { s.hand == Hand.BOTH || it.hand == s.hand }
             .filter { s.hitStateOf(it.key, it.startSec) == HitState.PENDING && it.startSec > t + 0.4 && it.startSec <= t + 2.0 + 0.2 }
-        val times = list.map { it.startSec }.distinct().sorted().take(2)
-        return list.filter { it.startSec in times }.filter { it.key !in now }.distinctBy { it.key }
+        val times = list.map { it.startSec }.distinct().sorted().take(1)
+        return list.filter { it.startSec in times }.filter { it.key !in now }.distinctBy { it.key }.let { if (now.size + it.size > MAX_HINT_KEYS) emptyList() else it }
     }
 
     @Test fun expectedAndUpcomingMatchTheNaiveScanThroughoutASong() {

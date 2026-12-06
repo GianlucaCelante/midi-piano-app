@@ -95,7 +95,7 @@ class SimplifierTest {
             val e = Simplifier.version(song, 1).notes.size
             val m = Simplifier.version(song, 2).notes.size
             assertTrue("${f.name}: $e $m ${song.notes.size}", e in 1..m && m <= song.notes.size)
-            assertFalse(Simplifier.version(song, 1).notes.any { it.durationSec <= 0.0 })
+            assertFalse("${f.name}: versione facile con durate non positive", Simplifier.version(song, 1).notes.any { it.durationSec <= 0.0 })
         }
     }
 

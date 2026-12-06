@@ -204,8 +204,8 @@ object NotationLayout {
         }
     }
 
-    private const val LEFT_TO_TREBLE_FROM = 69 // La4
-    private const val RIGHT_TO_BASS_UP_TO = 50 // Re3
+    const val LEFT_TO_TREBLE_FROM = 69 // La4
+    const val RIGHT_TO_BASS_UP_TO = 50 // Re3
 
     private fun spell(n: SongNote, song: Song): Spelled {
         // La mano decide il rigo, tranne per le note estreme: alla sinistra molto acute si scrivono in chiave di violino,

@@ -9,6 +9,16 @@ class BundledSongsTest {
     private val dir = File("src/main/assets/songs")
 
     @Test
+    fun everySongFileHasAnIndexEntryAndViceVersa() {
+        val entries = SongIndex.parse(File(dir, "index.json").readText())
+        val indexed = entries.map { it.file }.toSet()
+        val onDisk = dir.listFiles { f -> f.isFile && f.name != "index.json" }.orEmpty().map { it.name }.toSet()
+        assertTrue("File senza voce in index.json: ${(onDisk - indexed).sorted()}", (onDisk - indexed).isEmpty())
+        assertTrue("Voci di index.json senza file: ${(indexed - onDisk).sorted()}", (indexed - onDisk).isEmpty())
+        assertTrue("Id duplicati in index.json", entries.map { it.id }.let { it.size == it.toSet().size })
+    }
+
+    @Test
     fun everyBundledSongParses() {
         val files = dir.listFiles { f -> f.extension == "mid" || f.extension == "mxl" }.orEmpty()
         assertTrue("Nessun brano trovato in ${dir.absolutePath}", files.isNotEmpty())

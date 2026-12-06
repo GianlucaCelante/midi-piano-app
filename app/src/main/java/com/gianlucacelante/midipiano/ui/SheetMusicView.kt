@@ -83,12 +83,17 @@ class SheetData(
     /** Spazi in più sopra il rigo acuto / sotto il rigo basso quando ci sono note molto alte o molto basse (tagli addizionali + nome): così non vengono tagliate. */
     val topExtra: Float = 0f,
     val bottomExtra: Float = 0f,
+    /** Numeri di battuta stampati, se diversi dalla sequenza (ritornelli srotolati). */
+    val printedBars: List<Int> = emptyList(),
 ) {
     fun keyFifthsAt(sec: Double): Int { var r = keyFifths; for (c in keyChangesList) { if (c.timeSec <= sec + 1e-6) r = c.fifths else break }; return r }
     fun timeAt(sec: Double): Pair<Int, Int> { var r = timeAtStart; for (c in timeChangesList) { if (c.timeSec <= sec + 1e-6) r = c.numerator to c.denominator else break }; return r }
 
     /** Istante della prima nota: da qui parte il rigo. */
     val firstSec: Double = chords.minOfOrNull { it.startSec } ?: 0.0
+
+    /** Nome della battuta [bar] per chi legge (con il numero stampato fra parentesi se diverso). */
+    fun barLabel(bar: Int): String = com.gianlucacelante.midipiano.song.barLabelOf(bar, printedBars)
 
     companion object {
         val EMPTY = SheetData(emptyList(), emptyList(), emptySet(), emptyMap(), emptyList(), emptyList(), emptyList(), 0, 4, 4)
@@ -116,6 +121,7 @@ class SheetData(
                 timeChangesList = song.timeChanges, keyChangesList = song.keyChanges, simplifiedSpans = song.simplifiedSpans, beamStemUp = beamUp,
                 // spazio che serve sopra le note più alte (testa + nome + eventuale scostamento per la legatura) e sotto le più basse, oltre ai 5 spazi di margine
                 topExtra = (chords.filter { it.clef == Clef.TREBLE }.maxOfOrNull { c -> (c.highest.position - 8) / 2f + 2.3f + (if (c.notes.any { it.tieNext } && !c.stemUp) 1.9f else 0f) }?.let { it - 5f + 0.3f } ?: 0f).coerceAtLeast(0f),
+                printedBars = song.printedBars,
                 bottomExtra = (chords.filter { it.clef == Clef.BASS }.maxOfOrNull { c -> (0 - c.lowest.position) / 2f + 3.2f + (if (c.notes.any { it.tieNext } && c.stemUp) 1.9f else 0f) }?.let { it - 5f + 0.3f } ?: 0f).coerceAtLeast(0f))
         }
     }
@@ -196,6 +202,10 @@ fun SheetMusicView(
     /** Letto in fase di disegno: true = scorrimento ammorbidito (play); false = posizione esatta (fermo o trascinato col dito). */
     smoothScroll: () -> Boolean = { true },
     onLoopEdit: (Int, Int) -> Unit = { _, _ -> },
+    /** Istante da segnare con una linea tratteggiata (il punto a cui si riferisce il menù contestuale). */
+    markTimeSec: Double? = null,
+    /** Tocco prolungato rilasciato sullo spartito: posizione del dito (px nella vista) e istante del brano sotto il dito, per il menù contestuale. */
+    onContextMenu: (xPx: Float, yPx: Float, timeSec: Double) -> Unit = { _, _, _ -> },
     /** Un tasto fuori tempo rispetto a una pausa: le pause interessate si colorano (rosso = troppo presto o in pausa, arancio = in ritardo). */
     restFlash: com.gianlucacelante.midipiano.practice.TimingFeedback? = null,
 ) {
@@ -212,7 +222,10 @@ fun SheetMusicView(
 
     val localScrub = remember { androidx.compose.runtime.mutableFloatStateOf(Float.NaN) } // posizione del dito, letta dal disegno
     val barStartsList = remember(sheet) { listOf(0.0) + sheet.barLines }
-    val gestures = Modifier.pointerInput(sheet, loopBars) {
+    // il passaggio si legge al momento del tocco: se fosse una chiave, cambiarlo (selezionando una battuta) interromperebbe il gesto in corso
+    val loopBarsNow by androidx.compose.runtime.rememberUpdatedState(loopBars)
+    val loopSecNow by androidx.compose.runtime.rememberUpdatedState(loopSec)
+    val gestures = Modifier.pointerInput(sheet) {
         val s = minOf(13.dp.toPx(), size.height / (SYSTEM_SPACES + sheet.topExtra + sheet.bottomExtra))
         val cursorX = size.width / 2f
         val sp = sheet.spacing
@@ -221,6 +234,11 @@ fun SheetMusicView(
             var hi = barStartsList.size - 1
             while (lo < hi) { val m = (lo + hi + 1) ushr 1; if (barStartsList[m] <= t + 1e-6) lo = m else hi = m - 1 }
             return lo + 1
+        }
+        fun timeAtX(px: Float): Double {
+            val tNow = timeProvider().toDouble()
+            val xNow = if (smoothScroll() && localScrub.floatValue.isNaN()) sp.scrollAt(tNow) else sp.xAt(tNow)
+            return sp.timeAt(xNow + (px - cursorX) / s).coerceIn(0.0, sheet.durationSec)
         }
         fun barAtX(px: Float): Int {
             val tNow = timeProvider().toDouble()
@@ -233,10 +251,12 @@ fun SheetMusicView(
             var anchorX = xStart // posizione di scorrimento (in spazi) che segue il dito, accumulata a ogni movimento
             var mode = 0 // 0 = scorrimento, 1 = maniglia sinistra del loop, 2 = destra, 3 = selezione col tocco prolungato
             var selStart = 1
-            val lb = loopBars
+            val lb = loopBarsNow
             if (lb != null) {
-                val endT = barStartsList.getOrElse(lb.last) { sheet.durationSec }
-                val x1 = cursorX + ((sp.barX(barStartsList[lb.first - 1]) - xStart) * s).toFloat()
+                // le maniglie stanno sul tratto vero (anche un salto o poche note), non sui bordi di battuta
+                val startT = loopSecNow?.start ?: barStartsList[lb.first - 1]
+                val endT = loopSecNow?.endInclusive ?: barStartsList.getOrElse(lb.last) { sheet.durationSec }
+                val x1 = cursorX + ((sp.barX(startT) - xStart) * s).toFloat()
                 val x2 = cursorX + ((sp.barX(endT) - xStart) * s).toFloat()
                 val reach = 56.dp.toPx() // zona di presa ampia: le maniglie si afferrano senza precisione
                 val d1 = abs(down.position.x - x1)
@@ -246,13 +266,14 @@ fun SheetMusicView(
             val tracker = VelocityTracker()
             tracker.addPosition(down.uptimeMillis, down.position)
             var started = false
-            if (mode == 0) {
+            val onHandle = mode == 1 || mode == 2 // il dito è sulla maniglia del passaggio: trascinando la sposta, tenendola ferma si apre il menù
+            if (mode == 0 || onHandle) {
                 // Il primo spostamento oltre la soglia avvia lo scorrimento (anche nei gesti rapidi); se il dito resta fermo
                 // oltre il tempo del tocco prolungato si seleziona la battuta come loop.
                 val moved = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                     awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
                 }
-                if (moved != null) {
+                if (moved != null && !onHandle) {
                     started = true
                     onScrubStart()
                     tracker.addPosition(moved.uptimeMillis, moved.position)
@@ -260,15 +281,17 @@ fun SheetMusicView(
                     val tt = sp.timeAt(anchorX).coerceIn(0.0, sheet.durationSec)
                     localScrub.floatValue = tt.toFloat()
                     onScrub(tt)
-                } else {
+                } else if (moved == null) {
                     if (currentEvent.changes.none { it.id == down.id && it.pressed }) return@awaitEachGesture // tocco breve: lo gestisce il genitore
-                    mode = 3 // tocco prolungato: seleziona la battuta; trascinando si estende
+                    mode = 3 // tocco prolungato: si apre il menù; trascinando si seleziona il tratto (da qui in poi)
                     selStart = barAtX(down.position.x)
-                    onLoopEdit(selStart, selStart)
                 }
             }
+            var lastPos = down.position
+            var selMoved = false // il tratto cambia solo se il dito si muove: un tocco prolungato fermo non cancella il passaggio attuale
             drag(down.id) { change ->
                 change.consume()
+                lastPos = change.position
                 tracker.addPosition(change.uptimeMillis, change.position)
                 when (mode) {
                     0 -> {
@@ -277,12 +300,16 @@ fun SheetMusicView(
                         localScrub.floatValue = tt.toFloat()
                         onScrub(tt)
                     }
-                    1 -> { val lbb = loopBars ?: return@drag; onLoopEdit(minOf(barAtX(change.position.x), lbb.last), lbb.last) }
-                    2 -> { val lbb = loopBars ?: return@drag; onLoopEdit(lbb.first, maxOf(barAtX(change.position.x), lbb.first)) }
-                    else -> { val b = barAtX(change.position.x); onLoopEdit(minOf(selStart, b), maxOf(selStart, b)) }
+                    1 -> { val lbb = loopBarsNow ?: return@drag; onLoopEdit(minOf(barAtX(change.position.x), lbb.last), lbb.last) }
+                    2 -> { val lbb = loopBarsNow ?: return@drag; onLoopEdit(lbb.first, maxOf(barAtX(change.position.x), lbb.first)) }
+                    else -> {
+                        if (!selMoved && (change.position - down.position).getDistance() >= viewConfiguration.touchSlop) selMoved = true
+                        if (selMoved) { val b = barAtX(change.position.x); onLoopEdit(minOf(selStart, b), maxOf(selStart, b)) }
+                    }
                 }
             }
             localScrub.floatValue = Float.NaN
+            if (mode == 3) onContextMenu(lastPos.x, lastPos.y, timeAtX(lastPos.x)) // la battuta è già selezionata: ora si offre cosa farne
             if (mode == 0 && started) {
                 val vx = tracker.calculateVelocity().x
                 onScrubEnd(-vx.toDouble() / s) // il dito verso sinistra = avanti
@@ -362,7 +389,7 @@ fun SheetMusicView(
                 val x = cursorX + ((sp.barX(bar) - xNow) * s).toFloat()
                 if (x in notesLeft..size.width) {
                     drawLine(StaffLine, Offset(x, trebleBottom - 4f * s), Offset(x, bassBottom), strokeWidth = 1.5f)
-                    val label = (index + (if (sheet.firstBarIsPickup) 1 else 2)).toString() // con l'attacco in levare la prima battuta intera e' la 1
+                    val label = sheet.barLabel(index + (if (sheet.firstBarIsPickup) 1 else 2)) // con l'attacco in levare la prima battuta intera e' la 1; con i ritornelli srotolati c'è anche il numero stampato
                     // numero della battuta che inizia qui: dopo la stanghetta (a sinistra finirebbe sulle ultime note della battuta prima) e più in alto se sotto ci sono note alte
                     val nx = x + 0.3f * s
                     val nw = numberPaint.measureText(label)
@@ -528,6 +555,20 @@ fun SheetMusicView(
                 glyph(accidentalGlyph(sym.accidental), panelX + (6.0f + idx * 1.1f) * s, yOf(clef, sym.position), Ink)
             }
             drawTimeSignature(nowNum, nowDen, panelX + (5.8f + keyCount * 1.1f + 0.2f) * s, s, ::glyph) { pos -> yOf(clef, pos) }
+        }
+
+        // Segno del menù contestuale: una linea arancione tratteggiata sulla nota a cui si riferiscono le voci
+        markTimeSec?.let { mt ->
+            val mx = bx(mt)
+            if (mx in notesLeft..size.width) {
+                drawLine(
+                    Color(0xFFF07F00), Offset(mx, trebleBottom - 7f * s), Offset(mx, bassBottom + 5f * s), strokeWidth = 4f,
+                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(10f, 8f)),
+                )
+                // pallini ai due capi: restano visibili anche se il menù copre il centro
+                drawCircle(Color(0xFFF07F00), radius = 0.9f * s, center = Offset(mx, trebleBottom - 7f * s))
+                drawCircle(Color(0xFFF07F00), radius = 0.9f * s, center = Offset(mx, bassBottom + 5f * s))
+            }
         }
 
         // Cursore: banda grigia semitrasparente sulla posizione corrente, su entrambi i righi

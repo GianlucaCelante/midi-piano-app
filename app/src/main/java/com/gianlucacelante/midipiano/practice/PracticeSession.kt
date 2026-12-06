@@ -29,6 +29,18 @@ class PracticeSession(val song: Song, hand: Hand = Hand.BOTH) {
         private set
     var loopBars: IntRange? = null
         private set
+    /** Loop su un tratto qualsiasi (un salto, poche note): ha la precedenza sulle battute. */
+    private var loopSecOverride: ClosedFloatingPointRange<Double>? = null
+    /** Il tratto che si ripete adesso, a battute o a note; null se si suona tutto il brano. */
+    val loopRegion: ClosedFloatingPointRange<Double>?
+        get() = loopSecOverride ?: loopBars?.let { song.barStartSec(it.first)..song.barEndSec(it.last) }
+    /** Giri del loop chiusi senza errori (di seguito e in tutto), per vedere come va; nessun obiettivo da raggiungere. */
+    var cleanLaps: Int = 0
+        private set
+    var cleanStreak: Int = 0
+        private set
+    /** Salita di velocità opzionale sul loop (spenta di default): se accesa vince sull'«allenamento progressivo» a gradini fissi. */
+    var speedPlan: SpeedPlan = SpeedPlan()
 
     /** Da dove si giudica: salti e ripartenze lasciano fuori ciò che precede. */
     private var judgedFromSec = 0.0
@@ -102,7 +114,7 @@ class PracticeSession(val song: Song, hand: Hand = Hand.BOTH) {
     private var finished = false
 
     /** Inizio del tratto che si sta studiando: la prima battuta del loop, o l'inizio del brano. */
-    val regionStartSec: Double get() = loopBars?.let { song.barStartSec(it.first) } ?: 0.0
+    val regionStartSec: Double get() = loopRegion?.start ?: 0.0
 
     val totalSteps: Int get() = steps.size
     val isPlaying: Boolean get() = clock.running
@@ -152,36 +164,49 @@ class PracticeSession(val song: Song, hand: Hand = Hand.BOTH) {
     /** Le note del brano raggruppate per tasto (indice costruito una volta): evita di scorrere tutto il brano a ogni richiesta. */
     private val notesByKey: Map<Int, List<com.gianlucacelante.midipiano.song.SongNote>> by lazy(LazyThreadSafetyMode.NONE) { song.notes.groupBy { it.key } }
 
-    /** Le note subito dopo quelle attese (i due passi successivi): sulla tastiera si vedono in chiaro con il loro dito. */
+    /** Le note del passo subito dopo quelle attese (solo uno: di più confonde, soprattutto con gli accordi): sulla tastiera si vedono in chiaro con il loro dito. */
     fun upcomingNotes(): List<com.gianlucacelante.midipiano.song.SongNote> {
         if (mode == StudyMode.LISTEN) return emptyList()
         val now = expectedKeys
         val out: List<com.gianlucacelante.midipiano.song.SongNote> = if (mode == StudyMode.WAIT) {
-            val from = wait.index + (if (wait.currentStep != null) 1 else 0)
-            steps.drop(from).take(2).flatMap { it.notes }
+            // il passo atteso si accende solo poco prima che il cursore lo raggiunga: finché è spento è lui l'anteprima,
+            // non il passo dopo (altrimenti si vedono i tasti sbagliati, un passo avanti)
+            val from = wait.index + (if (wait.currentStep != null && !waitApproaching) 1 else 0)
+            steps.drop(from).take(1).flatMap { it.notes }
         } else {
             val tol = tempo.toleranceSec
             tempo.pendingBetween(lastTime + LOOKAHEAD_SEC, lastTime + 2.0 + tol).filter { it.timeSec > lastTime + LOOKAHEAD_SEC }
                 .map { e -> notesByKey[e.key]?.firstOrNull { kotlin.math.abs(it.startSec - e.noteStartSec) < 0.002 } }.filterNotNull()
-                .let { list -> val times = list.map { it.startSec }.distinct().sorted().take(2); list.filter { it.startSec in times } }
+                .let { list -> val times = list.map { it.startSec }.distinct().sorted().take(1); list.filter { it.startSec in times } }
         }
-        return out.filter { it.key !in now }.distinctBy { it.key }
+        val next = out.filter { it.key !in now }.distinctBy { it.key }
+        // con gli accordi (tanti tasti attesi più tanti in arrivo) l'anteprima confonde: si mostra solo se resta leggera
+        return if (now.size + next.size > MAX_HINT_KEYS) emptyList() else next
     }
+
+    /** In «Impara» con l'orologio in corsa, il passo atteso non è ancora acceso: il cursore ci sta arrivando. */
+    private val waitApproaching: Boolean
+        get() {
+            val step = wait.currentStep
+            return mode == StudyMode.WAIT && clock.running && step != null && lastTime < step.startSec - WAIT_LOOKAHEAD_SEC
+        }
+
+    /**
+     * Istante di arrivo dei tasti in anteprima che si avvicinano (tasto -> secondi): vuoto se sono pesi fissi.
+     * Serve a far crescere i tasti col tempo, come a tempo, anche in «Impara» mentre lo spartito scorre verso il passo.
+     */
+    fun approachTimes(upcoming: List<com.gianlucacelante.midipiano.song.SongNote> = upcomingNotes()): Map<Int, Double> =
+        if (waitApproaching) upcoming.associate { it.key to it.startSec } else emptyMap()
 
     /**
      * Quanto mostrare ogni nota in arrivo (tasto -> 0..1): più è vicina, più si vede; lontana quasi sparisce, così l'occhio
-     * non si confonde. A tempo conta il tempo che manca; in «Impara» il passo subito dopo è più chiaro di quello ancora dopo.
+     * non si confonde. A tempo conta il tempo che manca; in «Impara» c'è solo il passo subito dopo.
      */
     fun upcomingWeights(upcoming: List<com.gianlucacelante.midipiano.song.SongNote> = upcomingNotes()): Map<Int, Float> {
         if (mode == StudyMode.LISTEN) return emptyMap()
-        val now = expectedKeys
         val out = HashMap<Int, Float>()
         if (mode == StudyMode.WAIT) {
-            val from = wait.index + (if (wait.currentStep != null) 1 else 0)
-            steps.drop(from).take(2).forEachIndexed { i, st ->
-                val w = if (i == 0) UPCOMING_NEAR else UPCOMING_FAR
-                for (n in st.notes) if (n.key !in now) out.merge(n.key, w, ::maxOf)
-            }
+            for (n in upcoming) out.merge(n.key, UPCOMING_NEAR, ::maxOf)
         } else {
             for (n in upcoming) {
                 val dt = (n.startSec - lastTime).coerceAtLeast(0.0)
@@ -251,7 +276,7 @@ class PracticeSession(val song: Song, hand: Hand = Hand.BOTH) {
             return
         }
         if (finished) resetProgress(nowNanos)
-        val regionStart = loopBars?.let { song.barStartSec(it.first) } ?: 0.0
+        val regionStart = regionStartSec
         if (lastTime <= regionStart + 1e-6) { // si parte dall'inizio del tratto: col conto alla rovescia se è attivo, altrimenti subito lì
             val lead = if (countInEnabled) countInSec else 0.0
             clock.seek(regionStart - lead, nowNanos) // conto alla rovescia: qualche secondo per prepararsi
@@ -282,6 +307,14 @@ class PracticeSession(val song: Song, hand: Hand = Hand.BOTH) {
     /** Gradini dell'allenamento progressivo. */
     private val speedSteps = doubleArrayOf(0.25, 0.5, 0.75, 1.0)
 
+    /** Chiude un giro: conta i puliti e, se acceso, applica la salita di velocità scelta dall'utente. */
+    private fun onLapClosed(clean: Boolean, messy: Boolean, nowNanos: Long) {
+        if (clean) cleanLaps++
+        val r = speedPlan.afterLap(speed, cleanStreak, clean, messy)
+        cleanStreak = r.streak
+        if (speedPlan.enabled && !SpeedPlan.isSame(r.speed, speed)) setSpeed(r.speed, nowNanos)
+    }
+
     private fun adjustSpeedAfterLap(hits: Int, misses: Int, wrong: Int, nowNanos: Long) {
         val total = hits + misses
         if (total == 0) return
@@ -297,7 +330,8 @@ class PracticeSession(val song: Song, hand: Hand = Hand.BOTH) {
     }
 
     fun setLoopBars(startBar: Int?, endBar: Int?) {
-        loopsCompleted = 0
+        loopsCompleted = 0; cleanLaps = 0; cleanStreak = 0
+        loopSecOverride = null
         if (startBar != null && endBar != null && endBar >= startBar) {
             loopBars = startBar..endBar
             clock.setLoop(song.barStartSec(startBar), song.barEndSec(endBar))
@@ -305,6 +339,16 @@ class PracticeSession(val song: Song, hand: Hand = Hand.BOTH) {
             loopBars = null
             clock.setLoop(null, null)
         }
+    }
+
+    /** Ripete un tratto qualsiasi (da [startSec] a [endSec], tempo originale): un salto, una frase, poche note. Null = nessun loop. */
+    fun setLoopRange(startSec: Double?, endSec: Double?) {
+        if (startSec == null || endSec == null || endSec <= startSec) { setLoopBars(null, null); return }
+        loopsCompleted = 0; cleanLaps = 0; cleanStreak = 0
+        loopSecOverride = startSec..endSec
+        // le battute che il tratto tocca (per evidenziarle sullo spartito)
+        loopBars = song.barAt(startSec)..song.barAt((endSec - 1e-6).coerceAtLeast(startSec))
+        clock.setLoop(startSec, endSec)
     }
 
     /** Tempo del brano adesso, subito e senza effetti collaterali (anche prima del primo fotogramma). */
@@ -328,7 +372,11 @@ class PracticeSession(val song: Song, hand: Hand = Hand.BOTH) {
             val (lapHits, lapMisses) = tempo.lapCounts(loop.start, loop.endInclusive) // in passi: un accordo conta uno
             lastLapHits = lapHits
             lastLapMisses = lapMisses
-            if (speedTrainer) adjustSpeedAfterLap(lastLapHits, lastLapMisses, tempo.wrong, nowNanos)
+            val lapTotal = lastLapHits + lastLapMisses
+            val clean = lapTotal > 0 && lastLapMisses == 0 && tempo.wrong == 0
+            val messy = lapTotal > 0 && (lastLapHits.toDouble() / lapTotal < 0.7 || tempo.wrong > maxOf(2, lapTotal / 4))
+            if (speedPlan.enabled) onLapClosed(clean, messy, nowNanos)
+            else { onLapClosed(clean, messy, nowNanos); if (speedTrainer) adjustSpeedAfterLap(lastLapHits, lastLapMisses, tempo.wrong, nowNanos) }
             loopsCompleted++
             judgedChords.clear() // nuovo giro: gli accordi si commentano di nuovo
             tempo.resetRange(loop.start, loop.endInclusive)
@@ -535,12 +583,13 @@ class PracticeSession(val song: Song, hand: Hand = Hand.BOTH) {
             lastTime = before.startSec
             clock.start(nowNanos)
         }
-        val loop = loopBars
+        val loop = loopRegion
         if (loop != null && (result == NoteResult.STEP_COMPLETED || result == NoteResult.FINISHED)) {
-            val end = song.barEndSec(loop.last)
+            val end = loop.endInclusive
             val past = wait.isFinished || (wait.currentStep?.startSec ?: Double.MAX_VALUE) >= end - 1e-6
             if (past) { // fine del tratto: si ricomincia dall'inizio del loop
-                val start = song.barStartSec(loop.first)
+                val start = loop.start
+                onLapClosed(clean = wait.mistakes == 0, messy = wait.mistakes > 2, nowNanos) // gli errori si azzerano a ogni giro (restart)
                 wait.restart(steps.indexOfFirst { it.startSec >= start - 1e-6 }.coerceAtLeast(0)); waitRunStart = wait.index
                 if (clock.running) { clock.seek(start, nowNanos); lastTime = start }
                 loopsCompleted++
@@ -616,7 +665,11 @@ class PracticeSession(val song: Song, hand: Hand = Hand.BOTH) {
         waitFree = false
         finished = false
         loopsCompleted = 0
-        val start = loopBars?.let { song.barStartSec(it.first) } ?: 0.0
+        val start = regionStartSec
+        if (start > 1e-6) { // «Impara» su un tratto scelto: si parte dal primo passo del tratto, non dall'inizio del brano
+            val idx = steps.indexOfFirst { it.startSec >= start - 1e-6 }
+            if (idx > 0) { wait.restart(idx); waitRunStart = idx }
+        }
         judgedFromSec = start
         clock.seek(start, nowNanos)
         lastTime = start
@@ -625,7 +678,6 @@ class PracticeSession(val song: Song, hand: Hand = Hand.BOTH) {
 
     private companion object {
         const val UPCOMING_NEAR = 0.55f
-        const val UPCOMING_FAR = 0.2f
         const val NEAR_HINT_BEATS = 1.0 // un tasto giusto fuori finestra ma entro un battito dalla nota è «quasi giusto»: si dice presto/tardi
         const val LOOKAHEAD_SEC = 0.4 // note "in arrivo" da evidenziare sulla tastiera
         const val LEAD_IN_SEC = 3.0 // margine iniziale prima della prima nota
@@ -635,6 +687,9 @@ class PracticeSession(val song: Song, hand: Hand = Hand.BOTH) {
         const val END_PADDING_SEC = 0.3 // dopo l'ultima nota si può ancora suonare entro la tolleranza
     }
 }
+
+/** Tasti attesi + tasti in anteprima: oltre questo numero l'anteprima non si mostra (con gli accordi confonde). */
+const val MAX_HINT_KEYS = 4
 
 /**
  * Visibilità di una nota in arrivo (0..0,62) in funzione dei secondi che mancano: nulla a 2 s, cresce piano piano e

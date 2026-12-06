@@ -30,7 +30,8 @@ class SongRepository(private val context: Context) {
     /** Il brano, nello stile scelto: per le griglie di accordi NOTES = arpeggi; per gli altri brani CHORDS = solo le sigle degli accordi. */
     fun load(entry: SongEntry, style: Style? = null): Song {
         val song = loadRaw(entry, style == Style.NOTES)
-        return if (style == Style.CHORDS && !song.chordChart && song.chordSymbols.isNotEmpty()) ChordSongParser.fromSymbols(song) else song
+        val shown = if (style == Style.CHORDS && !song.chordChart && song.chordSymbols.isNotEmpty()) ChordSongParser.fromSymbols(song) else song
+        return com.gianlucacelante.midipiano.notation.StaffHands.align(shown) // i colori delle mani seguono il rigo in cui è scritta la nota
     }
 
     private fun loadRaw(entry: SongEntry, arpeggio: Boolean = false): Song {

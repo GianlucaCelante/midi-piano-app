@@ -47,7 +47,7 @@ object SongGroups {
      */
     fun build(entries: List<SongEntry>, level: (String) -> Int = { 3 }, sameContent: (String, String) -> Boolean = { _, _ -> false }, size: (String) -> Int = { 0 }): List<SongGroup> {
         val parsed = entries.map { Parsed(it, words(it.title)) }
-        val groupable = parsed.indices.filter { entries[it].file.startsWith("user:") }
+        val groupable = parsed.indices.filter { entries[it].isPersonal }
         val parent = IntArray(parsed.size) { it }
         fun find(i: Int): Int { var x = i; while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x] }; return x }
         for (i in groupable) for (j in groupable) if (i < j && same(parsed[i], parsed[j])) parent[find(j)] = find(i)
@@ -58,7 +58,7 @@ object SongGroups {
             val root = find(i)
             if (!done.add(root)) continue
             val members = parsed.indices.filter { find(it) == root }.map { parsed[it] }
-            if (members.size == 1) { out += SongGroup(members[0].entry, listOf(Variant(members[0].entry, RANK_NAMES[members[0].rank ?: 3] ?: "Originale", members[0].rank ?: 3))); continue }
+            if (members.size == 1) { out += SongGroup(members[0].entry.let { e -> if (e.isPersonal) e.copy(title = e.title.removeSuffix(" (piano)")) else e },listOf(Variant(members[0].entry, RANK_NAMES[members[0].rank ?: 3] ?: "Originale", members[0].rank ?: 3))); continue }
 
             // titolo del gruppo: le parole del membro con meno parole (il titolo «nudo»), nell'ordine in cui compaiono
             val core = members.minBy { it.core.size }.core

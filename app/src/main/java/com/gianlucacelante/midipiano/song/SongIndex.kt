@@ -24,7 +24,14 @@ data class SongEntry(
             else -> throw IllegalArgumentException("Formato non supportato: $file")
         }
 
+    /** Brano "mio": importato dall'utente oppure incluso per prova personale (coperto da diritti). Stanno nella stessa categoria. */
+    val isPersonal: Boolean get() = file.startsWith("user:") || license == COPYRIGHTED_LICENSE
+
     fun source() = SongSource(origin, license, url)
+
+    companion object {
+        const val COPYRIGHTED_LICENSE = "Protetto da copyright"
+    }
 }
 
 object SongIndex {

@@ -1,5 +1,7 @@
 package com.gianlucacelante.midipiano.ui
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -493,10 +495,10 @@ fun SongsScreen(
                 }
             }
         }
-        val plain = songs.filter { !it.file.startsWith("user:") && it.format != com.gianlucacelante.midipiano.song.SongFormat.CHORDS && !com.gianlucacelante.midipiano.learn.Studies.isStudy(it.id) } // gli studi stanno in Esercizi
+        val plain = songs.filter { !it.isPersonal && it.format != com.gianlucacelante.midipiano.song.SongFormat.CHORDS && !com.gianlucacelante.midipiano.learn.Studies.isStudy(it.id) } // gli studi stanno in Esercizi
         val levelNames = listOf("Molto facili", "Facili", "Intermedi", "Impegnativi", "Avanzati")
         val rows = listOf(
-            "I miei brani" to songs.filter { it.file.startsWith("user:") },
+            "I miei brani" to songs.filter { it.isPersonal }.sortedBy { it.title },
             "Preferiti" to songs.filter { it.id in favorites },
             "Giri di accordi" to songs.filter { it.format == com.gianlucacelante.midipiano.song.SongFormat.CHORDS },
         ) + (1..5).map { lv -> "Livello $lv  ·  ${levelNames[lv - 1]}" to plain.filter { (levels[it.id] ?: 3).coerceIn(1, 5) == lv }.sortedBy { it.title } } // i brani divisi per difficoltà, dal più facile
@@ -611,7 +613,8 @@ fun SongDetailDialog(
     androidx.compose.runtime.DisposableEffect(song.id) { onDispose { onStopPreview() } }
     val (c1, c2) = remember(rep.id) { Covers.colors(rep.id) }
     Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.width(520.dp).clip(RoundedCornerShape(24.dp)).background(FlowColors.Surface)) {
+        // a scorrimento: su schermi bassi «Impara brano» non deve finire fuori dalla scheda
+        Column(Modifier.width(520.dp).heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.94f).dp).clip(RoundedCornerShape(24.dp)).background(FlowColors.Surface).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
             Box(Modifier.fillMaxWidth().height(250.dp).background(Brush.verticalGradient(listOf(Color(c2), FlowColors.Surface)))) {
                 IconButton(Modifier.align(Alignment.TopStart).padding(16.dp), onToggleFavorite) { HeartIcon(favorite) }
                 IconButton(Modifier.align(Alignment.TopEnd).padding(16.dp), onDismiss) { CrossIcon() }

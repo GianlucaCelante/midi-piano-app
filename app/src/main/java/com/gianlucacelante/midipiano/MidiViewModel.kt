@@ -25,7 +25,14 @@ import com.gianlucacelante.midipiano.notation.NoteState
 import com.gianlucacelante.midipiano.notation.NotationLayout
 import com.gianlucacelante.midipiano.notation.StaffNote
 import com.gianlucacelante.midipiano.practice.FallingNotes
+import com.gianlucacelante.midipiano.practice.Bookmark
+import com.gianlucacelante.midipiano.practice.Bookmarks
 import com.gianlucacelante.midipiano.practice.HitState
+import com.gianlucacelante.midipiano.practice.Jump
+import com.gianlucacelante.midipiano.practice.JumpFinder
+import com.gianlucacelante.midipiano.practice.JumpStats
+import com.gianlucacelante.midipiano.practice.PracticeTarget
+import com.gianlucacelante.midipiano.practice.SpeedPlan
 import com.gianlucacelante.midipiano.practice.Backing
 import com.gianlucacelante.midipiano.practice.NoteScheduler
 import com.gianlucacelante.midipiano.practice.PracticeSession
@@ -137,6 +144,12 @@ data class PressInfo(val velocity: Int, val expected: Int?, val id: Long)
 
 data class PreviewState(val playing: Boolean = false, val progress: Float = 0f)
 
+/** Un salto difficile del brano con i suoi giri fatti (e puliti) sul suo passaggio. */
+data class JumpInfo(val jump: Jump, val attempts: Int, val clean: Int, val otherBars: List<Int> = emptyList())
+
+/** Quanti salti si elencano al massimo (i più difficili). */
+private const val MAX_JUMPS = 40
+
 data class PracticeSnapshot(
     val title: String,
     val composer: String?,
@@ -156,6 +169,8 @@ data class PracticeSnapshot(
     val currentBar: Int,
     val expectedKeys: Set<Int>,
     val mistakes: Int,
+    /** Tastiera divisa a due mani: errori della metà bassa (sinistra) e alta (destra). */
+    val handMistakes: Pair<Int, Int>? = null,
     val hits: Int,
     val accuracy: Double,
     val isFinished: Boolean,
@@ -194,6 +209,16 @@ data class PracticeSnapshot(
     val beatsInBar: Int = 4,
     /** Scarto medio di tempo e distanza fra le note degli accordi, a fine giro "A tempo". */
     val timing: com.gianlucacelante.midipiano.practice.TimingSummary? = null,
+    /** Allenamento: nome del passaggio ripetuto (battute o salto), giri puliti, e salti difficili del brano. */
+    val loopLabel: String? = null,
+    val cleanLaps: Int = 0,
+    val cleanStreak: Int = 0,
+    val jumps: List<JumpInfo> = emptyList(),
+    val activeJumpId: String? = null,
+    /** Tempo del brano in movimenti al minuto (a velocità 100 %). */
+    val songBpm: Int = 0,
+    /** Passaggi salvati per questo brano. */
+    val bookmarks: List<Bookmark> = emptyList(),
 )
 
 class MidiViewModel(app: Application) : AndroidViewModel(app) {
@@ -205,6 +230,21 @@ class MidiViewModel(app: Application) : AndroidViewModel(app) {
     private var deviceCount = 0
     private var session: PracticeSession? = null
     private var song: Song? = null
+
+    // Allenamento: salti del brano, statistiche per salto e passaggio in corso
+    private val trainerPrefs = app.getSharedPreferences("trainer", android.content.Context.MODE_PRIVATE)
+    private var jumpList: List<Jump> = emptyList()
+    private var jumpOthers: Map<String, List<Int>> = emptyMap()
+    private var allJumps: List<Jump> = emptyList() // anche le ripetizioni identiche: servono al menù sullo spartito
+    private var jumpInfos: List<JumpInfo> = emptyList()
+    private var jumpStats = JumpStats()
+    private var jumpsSong: Song? = null
+    private var jumpsMin = -1
+    private var bookmarks: List<Bookmark> = emptyList()
+    private var activeJump: Jump? = null
+    private var loopLabel: String? = null
+    private var seenLoops = 0
+    private var seenClean = 0
     private var notes: List<SongNote> = emptyList()
     private var sheet = SheetData.EMPTY
     private var fingering: Map<Long, Int> = emptyMap()
@@ -368,19 +408,74 @@ class MidiViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun startKeyboardCheck() { kbCheckOpen = true; synchronized(kbCheck) { val b = kbCheck.state; kbCheck.reset(_devices.value.isNotEmpty()); AppLog.i("PROVA", "prova tastiera avviata"); publishKbCheck(b.copy(done = emptySet())) } }
 
+    // ---- tastiera divisa ----
+    private val split = com.gianlucacelante.midipiano.midi.KeyboardSplit()
+
+    private fun mapPress(note: Int): Int = synchronized(split) {
+        if (!settings.splitKeyboard) return note
+        split.splitNote = settings.splitNote
+        split.press(note)
+    }
+
+    /** Con la tastiera divisa e una mano sola, i tasti dell'altra metà suonano ma non sono giudicati. */
+    private fun judgesPhysical(note: Int): Boolean = synchronized(split) {
+        if (!settings.splitKeyboard || settings.splitTwin) return true // «stesse note»: contano tutti e due
+        split.splitNote = settings.splitNote
+        split.judges(note, session?.hand ?: Hand.BOTH)
+    }
+
+    /** Metà fisica da cui arriva il tasto, solo con la tastiera divisa e le due mani insieme. */
+    private fun sourceHalf(note: Int): Hand? = synchronized(split) {
+        if (!settings.splitKeyboard) return null
+        split.splitNote = settings.splitNote
+        split.halfOf(note)
+    }
+
+    private val twinGate = com.gianlucacelante.midipiano.midi.TwinGate()
+
+    private val handErr = java.util.EnumMap<Hand, Int>(Hand::class.java)
+    private var handErrTotal = 0
+
+    /** Attribuisce a una metà gli errori nuovi della sessione (gli azzeramenti di sessione azzerano anche questi). */
+    private fun trackHandErrorsLocked(s: PracticeSession, source: Hand?) {
+        val m = s.mistakes
+        if (m < handErrTotal) handErr.clear()
+        else if (m > handErrTotal && source != null && source != Hand.BOTH) handErr.merge(source, m - handErrTotal, Int::plus)
+        handErrTotal = m
+    }
+
+    private fun mapRelease(note: Int): Int = synchronized(split) { if (settings.splitKeyboard) split.release(note) else note }
+
+    /** Riallinea ogni metà della tastiera al registro che la mano ha nel brano caricato. */
+    private fun refreshSplitCenters() = synchronized(split) {
+        val sess = session
+        val ns = sess?.song?.notes ?: song?.notes ?: emptyList()
+        split.twin = settings.splitKeyboard && settings.splitTwin
+        // «stesse note»: il centro è quello della mano studiata (o di tutto il brano con le due mani)
+        val studied = if (sess == null || sess.hand == Hand.BOTH) ns else ns.filter { it.hand == sess.hand }
+        split.setTwinCenter(com.gianlucacelante.midipiano.midi.KeyboardSplit.centerOf(studied.map { it.key }))
+        for (h in listOf(Hand.LEFT, Hand.RIGHT)) split.setTargetCenter(h, if (settings.splitAlign) com.gianlucacelante.midipiano.midi.KeyboardSplit.centerOf(ns.filter { it.hand == h }.map { it.key }) else null)
+    }
+
     private val input = MidiInput(
         context = app,
         onEvent = { event ->
             when (event) {
-                is MidiEvent.NoteOn -> { AppLog.i("MIDI", "on nota=${event.note} vel=${event.velocity}"); synchronized(kbCheck) { val b = kbCheck.state; kbCheck.onNoteOn(event.note, event.velocity); publishKbCheck(b) }; noteOn(event.note, event.velocity, fromMidi = true) }
+                is MidiEvent.NoteOn -> {
+                    val key = mapPress(event.note)
+                    AppLog.i("MIDI", "on canale=${event.channel + 1} nota=${event.note}${if (key != event.note) " → $key" else ""} vel=${event.velocity}")
+                    synchronized(kbCheck) { val b = kbCheck.state; kbCheck.onNoteOn(event.note, event.velocity); publishKbCheck(b) }
+                    noteOn(key, event.velocity, fromMidi = true, judge = judgesPhysical(event.note), source = sourceHalf(event.note))
+                }
                 is MidiEvent.NoteOff -> {
-                    AppLog.i("MIDI", "off nota=${event.note}")
+                    val key = mapRelease(event.note)
+                    AppLog.i("MIDI", "off canale=${event.channel + 1} nota=${event.note}${if (key != event.note) " → $key" else ""}")
                     synchronized(kbCheck) { kbCheck.onNoteOff(event.note) }
-                    take.noteOff(event.note, System.nanoTime())
-                    noteReleased(event.note)
-                    _pressed.update { it - event.note }
-                    _wrong.update { it - event.note }
-                    if (settings.midiSounds) audio.noteOff(event.note)
+                    take.noteOff(key, System.nanoTime())
+                    noteReleased(key)
+                    _pressed.update { it - key }
+                    _wrong.update { it - key }
+                    if (settings.midiSounds) audio.noteOff(key)
                 }
                 is MidiEvent.Control -> if (event.controller == 64) { // pedale di risonanza
                     AppLog.i("MIDI", "pedale ${if (event.value >= 64) "giù" else "su"}")
@@ -726,6 +821,8 @@ class MidiViewModel(app: Application) : AndroidViewModel(app) {
         val sess = PracticeSession(loaded, first?.hand ?: Hand.BOTH)
         sess.countInEnabled = settings.countIn
         sess.speedTrainer = settings.speedTrainer
+        sess.speedPlan = speedPlanOf(settings)
+        activeJump = null; loopLabel = null; seenLoops = 0; seenClean = 0
         sess.autoFlow = exercise == null
         session = sess
         notes = loaded.notes
@@ -734,6 +831,7 @@ class MidiViewModel(app: Application) : AndroidViewModel(app) {
         keyRange = FallingNotes.keyboardRange(loaded.notes)
         meta = Triple(loaded.title, loaded.composer, loaded.source.license)
         scheduler = NoteScheduler(loaded.notes, sess.hand)
+        refreshSplitCenters()
         runner = exercise?.let { ExerciseRunner(it.steps, firstIdx) }
         struggle.reset()
         currentExercise = exercise
@@ -753,6 +851,7 @@ class MidiViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.nanoTime()
         s.setHand(step.hand)
         scheduler = NoteScheduler(s.song.notes, step.hand)
+        refreshSplitCenters()
         s.setMode(step.mode, now)
         s.setSpeed(step.speed, now)
         struggle.reset() // un passo nuovo (anche saltato) non eredita le difficoltà del precedente
@@ -1088,6 +1187,7 @@ class MidiViewModel(app: Application) : AndroidViewModel(app) {
     fun setHand(hand: Hand) = withSession {
         it.setHand(hand)
         scheduler = NoteScheduler(it.song.notes, hand)
+        refreshSplitCenters()
     }
 
     fun restart() = withSession { take.clear(); it.restart(System.nanoTime()); _clockTime.value = it.currentTimeSec.toFloat() }
@@ -1103,6 +1203,7 @@ class MidiViewModel(app: Application) : AndroidViewModel(app) {
         }
         val now = System.nanoTime()
         val t = fraction.coerceIn(0f, 1f) * s.song.durationSec
+        leavePassageIfOutside(s, t)
         s.seekTo(t, now) // per tempo: vale per tutte le modalità (in "aspetta" si ferma sul passo corrispondente)
         if (s.mode != StudyMode.WAIT) {
             audio.allNotesOff() // un salto in avanti non deve far suonare in raffica le note saltate
@@ -1144,6 +1245,7 @@ class MidiViewModel(app: Application) : AndroidViewModel(app) {
 
     fun seekToBar(bar: Int) = withSession { s ->
         if (currentExercise != null && reviewLoop == null) return@withSession
+        leavePassageIfOutside(s, s.song.barStartSec(bar.coerceIn(1, s.song.barCount)))
         s.seekToBar(bar, System.nanoTime())
         audio.allNotesOff()
         lastListenTime = s.currentTimeSec - 1e-9
@@ -1204,7 +1306,8 @@ class MidiViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setSpeed(speed: Double) = withSession {
-        AppLog.i("PLAYER", "velocità=$speed"); it.setSpeed(speed, System.nanoTime()) }
+        val v = speed.coerceIn(SpeedPlan.MIN_SPEED, SpeedPlan.MAX_SPEED)
+        AppLog.i("PLAYER", "velocità=$v"); it.setSpeed(v, System.nanoTime()) }
 
     fun setCountIn(enabled: Boolean) = withSession { it.countInEnabled = enabled }
 
@@ -1264,22 +1367,26 @@ class MidiViewModel(app: Application) : AndroidViewModel(app) {
         AppLog.i("PLAYER", "ripasso battute $first-$last")
         take.clear()
         it.setLoopBars(first, last)
+        activeJump = null; loopLabel = null; seenLoops = 0; seenClean = 0
         it.restart(System.nanoTime())
         _clockTime.value = it.currentTimeSec.toFloat()
     }
 
     fun setLoop(startBar: Int?, endBar: Int?) = withSession {
-        AppLog.i("PLAYER", "loop $startBar-$endBar"); it.setLoopBars(startBar, endBar) }
+        AppLog.i("PLAYER", "loop $startBar-$endBar"); it.setLoopBars(startBar, endBar)
+        activeJump = null; loopLabel = null; seenLoops = 0; seenClean = 0 }
 
     /** Applica e salva le impostazioni dell'utente. */
     fun updateSettings(new: Settings) = synchronized(lock) {
         val old = settings
         settings = new
-        AppLog.i("IMPOSTAZIONI", "suono=${new.sound} suoniMidi=${new.midiSounds} metronomo=${new.metronome} contoAlla=${new.countIn} dita=${new.fingers}")
+        if (new.splitKeyboard != old.splitKeyboard || new.splitNote != old.splitNote || new.splitAlign != old.splitAlign || new.splitTwin != old.splitTwin) { synchronized(split) { split.clearHeld() }; twinGate.reset(); audio.allNotesOff(); _pressed.value = emptySet(); refreshSplitCenters() }
+        AppLog.i("IMPOSTAZIONI", "divisa=${new.splitKeyboard}/${new.splitNote} suono=${new.sound} suoniMidi=${new.midiSounds} metronomo=${new.metronome} contoAlla=${new.countIn} dita=${new.fingers}")
         _settings.value = new
         appSettings.save(new)
         session?.countInEnabled = new.countIn
         session?.speedTrainer = new.speedTrainer
+        session?.speedPlan = speedPlanOf(new)
         if (new.mic != old.mic) if (new.mic && session != null) mic.start() else mic.stop()
         if (!new.sound) audio.allNotesOff()
         if (new.metronome != old.metronome) lastBeatIdx = Int.MIN_VALUE
@@ -1462,19 +1569,28 @@ class MidiViewModel(app: Application) : AndroidViewModel(app) {
         audio.noteOff(note)
     }
 
-    private fun noteOn(note: Int, velocity: Int, fromMidi: Boolean) {
+    private fun noteOn(note: Int, velocity: Int, fromMidi: Boolean, judge: Boolean = true, source: Hand? = null) {
         val now = System.nanoTime()
         _pressed.update { it + note }
-        if (session?.let { it.mode != StudyMode.LISTEN && !it.isFinished } == true) take.noteOn(note, velocity, now)
+        if (judge && session?.let { it.mode != StudyMode.LISTEN && !it.isFinished } == true) take.noteOn(note, velocity, now)
         if (settings.sound && (!fromMidi || settings.midiSounds)) audio.noteOn(note, velocity)
+        if (!judge) { AppLog.i("NOTA", "nota=$note fuori dalla metà della mano: non giudicata"); return }
         synchronized(lock) {
             val s = session ?: return
             touchPractice(now)
             val expectedBefore = s.expectedKeys
+            if (source != null && settings.splitKeyboard && settings.splitTwin && fromMidi) {
+                val d = twinGate.decide(source, note, expectedBefore, s.stepIndex, s.mode == StudyMode.WAIT, now)
+                if (d != com.gianlucacelante.midipiano.midi.TwinGate.Decision.FORWARD) {
+                    AppLog.i("NOTA", "nota=$note metà=${if (source == Hand.LEFT) "bassa" else "alta"} ${if (d == com.gianlucacelante.midipiano.midi.TwinGate.Decision.HOLD) "giusta, aspetta l'altro" else "già suonata dall'altro"}")
+                    return
+                }
+            }
             val targetVel = if (currentExercise?.touch != null) s.expectedNotes().firstOrNull { it.key == note }?.velocity else null
             if (fromMidi) _press.value = PressInfo(velocity, if (songExpressive) s.expectedNotes().firstOrNull { it.key == note }?.velocity else null, ++pressCounter)
             s.checkHolds = currentExercise != null // la durata delle note si controlla negli esercizi
             val result = s.onNoteOn(note, now)
+            trackHandErrorsLocked(s, source)
             consumeTimingLocked(s)
             AppLog.i("NOTA", "nota=$note ${if (fromMidi) "midi" else "schermo"} esito=$result modo=${s.mode} attese=$expectedBefore t=${"%.2f".format(s.currentTimeSec)} passo=${s.stepIndex}/${s.totalSteps} errori=${s.mistakes}")
             if (currentExercise?.touch != null && (result == com.gianlucacelante.midipiano.practice.NoteResult.CORRECT || result == com.gianlucacelante.midipiano.practice.NoteResult.STEP_COMPLETED || result == com.gianlucacelante.midipiano.practice.NoteResult.FINISHED)) {
@@ -1514,19 +1630,170 @@ class MidiViewModel(app: Application) : AndroidViewModel(app) {
         publishLocked()
     }
 
+    private fun speedPlanOf(st: Settings) = SpeedPlan(
+        enabled = st.trainerAutoSpeed, cleanLapsToRise = st.trainerAutoSpeedLaps.coerceIn(1, 10), step = st.trainerAutoSpeedStep.coerceIn(1, 25) / 100.0,
+    )
+
+    /** I salti del brano aperto (solo brani liberi), ricalcolati se cambia il brano o la soglia; con le statistiche salvate. */
+    private fun ensureJumpsLocked(sg: Song) {
+        if (jumpsSong === sg && jumpsMin == settings.trainerJumpMin) return
+        jumpsSong = sg
+        jumpsMin = settings.trainerJumpMin
+        activeJump = null
+        allJumps = if (currentExercise != null) emptyList() else JumpFinder.find(sg, settings.trainerJumpMin)
+        val groups = if (currentExercise != null) emptyList() else JumpFinder.findGrouped(sg, settings.trainerJumpMin).take(MAX_JUMPS)
+        jumpList = groups.map { it.jump }
+        jumpOthers = groups.associate { it.jump.id to it.otherBars }
+        jumpStats = JumpStats.decode(trainerPrefs.getString("stats:${sg.id}", "") ?: "")
+        bookmarks = Bookmarks.decode(trainerPrefs.getString("marks:${sg.id}", "") ?: "")
+        rebuildJumpInfosLocked()
+    }
+
+    private fun rebuildJumpInfosLocked() {
+        jumpInfos = jumpList.map { JumpInfo(it, jumpStats.attempts(it.id), jumpStats.clean(it.id), jumpOthers[it.id].orEmpty()) }
+    }
+
+    /** Dopo ogni giro sul passaggio di un salto si aggiornano i suoi giri (e quelli puliti): solo informazione. */
+    private fun syncJumpStatsLocked(s: PracticeSession, sg: Song) {
+        val j = activeJump ?: return
+        if (s.loopsCompleted < seenLoops) { seenLoops = 0; seenClean = 0 }
+        val dLoops = s.loopsCompleted - seenLoops
+        if (dLoops <= 0) return
+        val dClean = (s.cleanLaps - seenClean).coerceIn(0, dLoops)
+        seenLoops = s.loopsCompleted; seenClean = s.cleanLaps
+        jumpStats = jumpStats.add(j.id, dLoops, dClean)
+        trainerPrefs.edit().putString("stats:${sg.id}", jumpStats.encode()).apply()
+        rebuildJumpInfosLocked()
+    }
+
+    /** Ripete il passaggio di un salto: sceglie la mano del salto e il tratto (con il margine scelto); velocità e modalità restano come sono. */
+    fun practiceJump(jumpId: String) = withSession { s ->
+        val j = allJumps.firstOrNull { it.id == jumpId } ?: jumpList.firstOrNull { it.id == jumpId } ?: return@withSession
+        AppLog.i("ALLENAMENTO", "salto ${j.id} (${j.semitones} semitoni, battuta ${j.bar})")
+        take.clear()
+        audio.allNotesOff()
+        val now = System.nanoTime()
+        s.setHand(j.hand)
+        scheduler = NoteScheduler(s.song.notes, j.hand)
+        refreshSplitCenters()
+        val t = PracticeTarget.jump(s.song, j, settings.trainerMargin)
+        s.setLoopRange(t.startSec, t.endSec)
+        activeJump = j; loopLabel = t.label; seenLoops = 0; seenClean = 0
+        s.restart(now)
+        if (s.mode == StudyMode.TEMPO) s.play(now)
+        _clockTime.value = s.currentTimeSec.toFloat()
+    }
+
+    /** Il salto della mano studiata che passa per l'istante [timeSec] (dal suo inizio alla nota di arrivo), se c'è. */
+    fun jumpNear(timeSec: Double): Jump? = synchronized(lock) {
+        val s = session ?: return null
+        allJumps.filter { (s.hand == Hand.BOTH || it.hand == s.hand) && timeSec >= it.fromStartSec - 0.15 && timeSec <= it.toStartSec + 0.25 }
+            .minByOrNull { kotlin.math.abs(it.toStartSec - timeSec) }
+    }
+
+    /** Ripete poche note intorno al punto toccato sullo spartito: [before] prima e [after] dopo la nota più vicina a [timeSec]. */
+    fun practiceAround(timeSec: Double, before: Int, after: Int) = withSession { s ->
+        val t = PracticeTarget.aroundStep(s.song, s.hand, timeSec, before, after) ?: return@withSession
+        take.clear()
+        audio.allNotesOff()
+        s.setLoopRange(t.startSec, t.endSec)
+        activeJump = null; loopLabel = t.label; seenLoops = 0; seenClean = 0
+        val now = System.nanoTime()
+        s.restart(now)
+        if (s.mode == StudyMode.TEMPO) s.play(now)
+        _clockTime.value = s.currentTimeSec.toFloat()
+    }
+
+    /** Sposta un estremo del passaggio sulla nota più vicina a [timeSec]; senza passaggio parte da lì e finisce con la battuta. */
+    fun setLoopEdge(isStart: Boolean, timeSec: Double) = withSession { s ->
+        val steps = s.song.steps(s.hand)
+        val i = PracticeTarget.nearestStep(steps, timeSec) ?: return@withSession
+        val cur = s.loopRegion
+        val t = PracticeTarget.aroundStep(s.song, s.hand, timeSec, 0, 0) ?: return@withSession
+        val (a, b) = when {
+            cur == null -> t.startSec to maxOf(t.endSec, s.song.barEndSec(s.song.barAt(steps[i].startSec)))
+            isStart -> t.startSec to maxOf(cur.endInclusive, t.endSec)
+            else -> minOf(cur.start, t.startSec) to t.endSec
+        }
+        take.clear()
+        s.setLoopRange(a, b)
+        activeJump = null; loopLabel = null; seenLoops = 0; seenClean = 0
+        val now = System.nanoTime()
+        s.restart(now)
+        _clockTime.value = s.currentTimeSec.toFloat()
+    }
+
+    /** Salva il passaggio in corso (tratto e mano) tra i segnalibri del brano. */
+    fun saveBookmark() = withSession { s ->
+        val loop = s.loopRegion ?: return@withSession
+        val sg = song ?: return@withSession
+        val handName = when (s.hand) { Hand.LEFT -> "sinistra"; Hand.RIGHT -> "destra"; Hand.BOTH -> "due mani" }
+        val base = loopLabel ?: s.loopBars?.let { if (it.first == it.last) "Battuta ${it.first}" else "Battute ${it.first}–${it.last}" } ?: "Passaggio"
+        bookmarks = Bookmarks.add(bookmarks, Bookmark("$base · $handName", loop.start, loop.endInclusive, s.hand))
+        trainerPrefs.edit().putString("marks:${sg.id}", Bookmarks.encode(bookmarks)).apply()
+    }
+
+    fun deleteBookmark(index: Int) = withSession {
+        val sg = song ?: return@withSession
+        bookmarks = Bookmarks.remove(bookmarks, index)
+        trainerPrefs.edit().putString("marks:${sg.id}", Bookmarks.encode(bookmarks)).apply()
+    }
+
+    /** Riapre un passaggio salvato: la sua mano e il suo tratto; velocità e modalità restano com'erano. */
+    fun practiceBookmark(index: Int) = withSession { s ->
+        val b = bookmarks.getOrNull(index) ?: return@withSession
+        audio.allNotesOff()
+        s.setHand(b.hand)
+        scheduler = NoteScheduler(s.song.notes, b.hand)
+        refreshSplitCenters()
+        take.clear()
+        s.setLoopRange(b.startSec, b.endSec)
+        activeJump = null; loopLabel = b.name; seenLoops = 0; seenClean = 0
+        val now = System.nanoTime()
+        s.restart(now)
+        if (s.mode == StudyMode.TEMPO) s.play(now)
+        _clockTime.value = s.currentTimeSec.toFloat()
+    }
+
+    /** Ripete il tratto da [startSec] a [endSec] (qualsiasi, anche poche note). */
+    fun practiceRange(startSec: Double, endSec: Double, label: String? = null) = withSession { s ->
+        take.clear()
+        s.setLoopRange(startSec, endSec)
+        activeJump = null; loopLabel = label; seenLoops = 0; seenClean = 0
+        s.restart(System.nanoTime())
+        _clockTime.value = s.currentTimeSec.toFloat()
+    }
+
+    /** Spostarsi con la barra o lo spartito fuori dal passaggio che si sta ripetendo vuol dire che si è passati ad altro: il passaggio si toglie. */
+    private fun leavePassageIfOutside(s: PracticeSession, timeSec: Double) {
+        if (currentExercise != null) return
+        val r = s.loopRegion ?: return
+        if (timeSec >= r.start - 0.05 && timeSec <= r.endInclusive + 0.05) return
+        AppLog.i("ALLENAMENTO", "fuori dal passaggio: tolto")
+        s.setLoopBars(null, null)
+        activeJump = null; loopLabel = null; seenLoops = 0; seenClean = 0
+    }
+
     private fun publishLocked() {
         val s = session ?: return
         val sg = song ?: return
+        ensureJumpsLocked(sg)
+        syncJumpStatsLocked(s, sg)
         val expectedNow = s.expectedNotes()
         val upcoming = s.upcomingNotes()
         _practice.value = PracticeSnapshot(
             title = meta.first, composer = meta.second, license = meta.third,
             hand = s.hand, mode = s.mode, isPlaying = s.isPlaying, countInBeat = s.countInBeat,
             speed = s.speed, settings = settings, loopBars = s.loopBars,
-            loopSec = s.loopBars?.let { sg.barStartSec(it.first)..sg.barEndSec(it.last) }, loopsCompleted = s.loopsCompleted,
+            loopSec = s.loopRegion, loopsCompleted = s.loopsCompleted,
+            loopLabel = loopLabel ?: s.loopBars?.let { if (it.first == it.last) "Battuta ${it.first}" else "Battute ${it.first}–${it.last}" },
+            cleanLaps = s.cleanLaps, cleanStreak = s.cleanStreak, jumps = jumpInfos, activeJumpId = activeJump?.id,
+            songBpm = (60.0 / sg.secPerBeatAt(0.0).coerceAtLeast(0.05)).toInt(), bookmarks = bookmarks,
             stepIndex = s.stepIndex, totalSteps = s.totalSteps,
             barCount = sg.barCount, currentBar = sg.barAt(s.currentTimeSec.coerceAtLeast(0.0)),
-            expectedKeys = s.expectedKeys, mistakes = s.mistakes, hits = s.hits, accuracy = s.accuracy,
+            expectedKeys = s.expectedKeys, mistakes = s.mistakes,
+            handMistakes = if (settings.splitKeyboard && (s.hand == Hand.BOTH || settings.splitTwin) && s.mistakes >= handErrTotal) Pair(handErr[Hand.LEFT] ?: 0, handErr[Hand.RIGHT] ?: 0) else null,
+            hits = s.hits, accuracy = s.accuracy,
             isFinished = s.isFinished, currentTimeSec = s.currentTimeSec, durationSec = sg.durationSec, progress = s.progress,
             beatInBar = if (s.mode != StudyMode.WAIT && s.isPlaying && s.countInBeat == null) sg.beatPositionAt(s.currentTimeSec)?.first else null,
             beatsInBar = sg.beatPositionAt(s.currentTimeSec.coerceAtLeast(0.0))?.second ?: sg.beatsPerBar,
@@ -1534,12 +1801,12 @@ class MidiViewModel(app: Application) : AndroidViewModel(app) {
             barStats = if (s.isFinished && currentExercise == null && s.mode != StudyMode.LISTEN) s.barReport() else emptyList(),
             listeningFirst = s.isPreviewing,
             timing = if (s.isFinished && s.mode == StudyMode.TEMPO) s.timingSummary() else null,
-            transpose = transposeSemis, canTranspose = openedEntry != null && currentExercise == null && !sg.chordChart,
+            transpose = transposeSemis, canTranspose = openedEntry != null && currentExercise == null,
             notes = notes, sheet = sheet, keyRange = keyRange, exercise = exerciseStatus(),
             noteState = noteStateFn(s, s.mode, s.expectedKeys, s.currentTimeSec),
             upcomingHands = upcoming.associate { it.key to it.hand },
             upcomingWeights = s.upcomingWeights(upcoming),
-            upcomingTimes = if (s.mode == StudyMode.TEMPO) upcoming.associate { it.key to it.startSec } else emptyMap(),
+            upcomingTimes = if (s.mode == StudyMode.TEMPO) upcoming.associate { it.key to it.startSec } else s.approachTimes(upcoming),
             timingFeedback = lastTiming?.takeIf { System.nanoTime() - lastTimingNanos < 2_200_000_000L }, // dopo 2 s non si ripropone (rotazione, ricomposizione)
             upcomingFingers = upcoming.mapNotNull { n -> fingering[com.gianlucacelante.midipiano.notation.Fingering.id(n.startSec, n.key)]?.let { n.key to it } }.toMap(),
             expectedHands = expectedNow.associate { it.key to it.hand },

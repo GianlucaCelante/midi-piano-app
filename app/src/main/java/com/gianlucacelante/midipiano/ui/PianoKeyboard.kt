@@ -202,7 +202,7 @@ private fun KeyboardCanvas(
             val r = layout.rect(n)
             val vis = (wOf(n) / 0.62f).coerceIn(0f, 1f) // 1 = la nota sta per arrivare, 0 = è ancora lontana
             if (vis < 0.03f) return@forEach
-            val radius = minOf(8.dp.toPx(), r.width * 0.42f) * (0.7f + 0.3f * vis)
+            val radius = minOf(8.dp.toPx(), r.width * 0.42f) * (0.45f + 0.55f * vis)
             val cy = if (isBlackKey(n)) r.height - 42.dp.toPx() else h - 46.dp.toPx()
             val c = Offset(r.left + r.width / 2f, cy)
             drawCircle(Color.White.copy(alpha = 0.35f + 0.65f * vis), radius + 1f, c)
